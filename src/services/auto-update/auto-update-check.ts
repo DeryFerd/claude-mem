@@ -28,6 +28,7 @@ import { parseJsonWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.
 import { SettingsDefaultsManager, coercePersistedSettingValue, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { loadDocument, settingsTarget } from '../../shared/settings-document.js';
 import { isWorkerAutostartDisabled } from '../../shared/worker-autostart.js';
+import { isLoopbackHostname } from '../../shared/worker-url.js';
 import { compareVersionsDescending, type PluginRootResolution } from '../../shared/worker-utils.js';
 import { logger } from '../../utils/logger.js';
 import type { InterruptedAttemptInstall } from './auto-update-apply.js';
@@ -1352,6 +1353,24 @@ export function resolvePromotedReleaseUrl(configuredUrl: unknown): string {
 }
 
 /**
+ * The switch's URL is fetched as-is, so its scheme is restricted the way the
+ * Cloud Sync hub URL is: https anywhere, plain http only on loopback (a
+ * network attacker on a plain-http hop could otherwise choose the version the
+ * updater installs), and `file:` for the tests and the sandbox that name one.
+ * Anything else is refused before a request is made.
+ */
+export function isAllowedPromotedReleaseUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'file:' || parsed.protocol === 'https:') return true;
+  return parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname);
+}
+
+/**
  * The production readSettings. It reads the check's keys from the parsed
  * settings.json itself, each the way SettingsDefaultsManager.loadFromFile
  * reads it: from the document's settings target (settingsTarget: the root, or
@@ -1748,6 +1767,9 @@ type PromotedReleaseRead =
 
 async function readPromotedRelease(deps: AutoUpdateCheckDeps, settings: AutoUpdateSettings): Promise<PromotedReleaseRead> {
   const url = resolvePromotedReleaseUrl(settings.CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL);
+  if (!isAllowedPromotedReleaseUrl(url)) {
+    return { kind: 'failed', message: `${url}: the release switch must be https, http to this machine, or a file URL` };
+  }
   let response: FetchJsonResult;
   try {
     response = await deps.fetchJson(url, AUTO_UPDATE_FETCH_TIMEOUT_MS);

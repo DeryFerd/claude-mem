@@ -3725,3 +3725,54 @@ describe('fetchJsonWithTimeout', () => {
     expect((await runAutoUpdateCheck(neverPublished.deps)).decision).toBe('not-published-by-workflow');
   });
 });
+
+// The release switch is fetched as-is, and the file may name a URL. Restrict
+// its scheme the way the Cloud Sync hub URL is restricted, so a settings.json
+// that a network attacker can reach through a plain-http host cannot choose
+// which version the updater installs.
+describe('promoted-release URL scheme', () => {
+  it('refuses plain http to a remote host without fetching it', async () => {
+    silenceLogger();
+    const refusedUrl = 'http://updates.example/promoted-release.json';
+    const harness = buildCheckHarness({
+      settings: { CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL: refusedUrl },
+      responses: { [refusedUrl]: json({ schemaVersion: 1, promotedVersion: INSTALLED }) },
+    });
+
+    const result = await runAutoUpdateCheck(harness.deps);
+
+    expect(result).toMatchObject({ decision: 'check-failed', stage: 'fetch-promoted-release' });
+    expect(harness.fetches).toHaveLength(0);
+  });
+
+  it('refuses a switch that is not an http(s) or file URL', async () => {
+    silenceLogger();
+    const refusedUrl = 'ftp://updates.example/promoted-release.json';
+    const harness = buildCheckHarness({ settings: { CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL: refusedUrl } });
+
+    const result = await runAutoUpdateCheck(harness.deps);
+
+    expect(result).toMatchObject({ decision: 'check-failed', stage: 'fetch-promoted-release' });
+    expect(harness.fetches).toHaveLength(0);
+  });
+
+  it('still fetches https, loopback http and file switches', async () => {
+    silenceLogger();
+    const allowed = [
+      'https://updates.example/promoted-release.json',
+      'http://127.0.0.1:8123/promoted-release.json',
+      'file:///sandbox/promoted-release.json',
+    ];
+    for (const url of allowed) {
+      const harness = buildCheckHarness({
+        settings: { CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL: url },
+        responses: { [url]: json({ schemaVersion: 1, promotedVersion: INSTALLED }) },
+      });
+
+      const result = await runAutoUpdateCheck(harness.deps);
+
+      expect({ url, decision: result.decision }).toEqual({ url, decision: 'up-to-date' });
+      expect(harness.fetches.map(recorded => recorded.url)).toEqual([url]);
+    }
+  });
+});
