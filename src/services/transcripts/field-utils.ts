@@ -130,6 +130,28 @@ export function resolveFields(
   return resolved;
 }
 
+// `processor.ts` evaluates a schema's match rules for every record, so compiling
+// the same pattern on each call is wasted work. Cache the compiled RegExp on the
+// rule object the config loader produced; `null` records a pattern that failed to
+// compile, so a malformed rule logs once instead of on every record.
+const ruleRegexCache = new WeakMap<MatchRule, RegExp | null>();
+
+export function compileMatchRuleRegex(rule: MatchRule): RegExp | null {
+  if (!rule.regex) return null;
+  const cached = ruleRegexCache.get(rule);
+  if (cached !== undefined) return cached;
+
+  let compiled: RegExp | null;
+  try {
+    compiled = new RegExp(rule.regex);
+  } catch (error: unknown) {
+    logger.debug('WORKER', 'Invalid regex in match rule', { regex: rule.regex }, error instanceof Error ? error : undefined);
+    compiled = null;
+  }
+  ruleRegexCache.set(rule, compiled);
+  return compiled;
+}
+
 export function matchesRule(
   entry: unknown,
   rule: MatchRule | undefined,
@@ -208,13 +230,8 @@ export function matchesRule(
   }
 
   if (rule.regex) {
-    try {
-      const regex = new RegExp(rule.regex);
-      if (!regex.test(String(value ?? ''))) return false;
-    } catch (error: unknown) {
-      logger.debug('WORKER', 'Invalid regex in match rule', { regex: rule.regex }, error instanceof Error ? error : undefined);
-      return false;
-    }
+    const regex = compileMatchRuleRegex(rule);
+    if (!regex || !regex.test(String(value ?? ''))) return false;
   }
 
   return true;
