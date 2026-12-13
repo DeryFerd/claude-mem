@@ -96,6 +96,7 @@ jobs:
         run: |
           npm run lint:hook-io
           npm run lint:spawn-env
+          npm run lint:install-flags
 
       - name: Test (fast lane)
         run: bun scripts/test-lanes.ts fast
