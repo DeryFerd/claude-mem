@@ -75,13 +75,28 @@ describe('router', () => {
     });
     const link = signToken(perUserViewerLinkSecret(MASTER, 'user-a'), { sub: 'user-a', aud: 'link', exp: now() + 120 });
     expect(get(`/auth?t=${encodeURIComponent(link)}`).headers.get('fly-replay')).toBe(`app=${appFor('user-a')};fallback=force_self`);
-    const traded = await accountGate(new Request(`${ORIGIN}/auth?t=${encodeURIComponent(link)}`));
+    const confirm = await accountGate(new Request(`${ORIGIN}/auth?t=${encodeURIComponent(link)}`));
+    expect(confirm.status).toBe(200);
+    expect(confirm.headers.get('set-cookie')).toBeNull();
+    const traded = await accountGate(new Request(`${ORIGIN}/auth?t=${encodeURIComponent(link)}`, {
+      method: 'POST',
+      headers: { Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin' },
+    }));
     expect(traded.status).toBe(303);
     const setCookie = traded.headers.get('set-cookie') ?? '';
     expect(setCookie.startsWith(`${SESSION_COOKIE}=v1.`)).toBe(true);
     const sessionCookie = setCookie.split(';')[0];
     const replayed = get('/api/work-view', { cookie: sessionCookie });
     expect(replayed.headers.get('fly-replay')).toBe(`app=${appFor('user-a')};fallback=force_self`);
+  });
+
+  it('replays a link confirmation POST to that user\'s app', () => {
+    const link = signToken(perUserViewerLinkSecret(MASTER, 'user-a'), { sub: 'user-a', aud: 'link', exp: now() + 120 });
+    const response = router()(new Request(`${ORIGIN}/auth?t=${encodeURIComponent(link)}`, {
+      method: 'POST',
+      headers: { 'content-length': '0' },
+    }));
+    expect(response.headers.get('fly-replay')).toBe(`app=${appFor('user-a')};fallback=force_self`);
   });
 
   it('refuses a session signed with the master secret itself', () => {

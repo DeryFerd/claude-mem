@@ -6,8 +6,11 @@
  * carry no proxy headers (WorkViewRoutes workViewLoopbackOnly), so they stay
  * unreachable from outside except through here:
  *
- *   - cmem.ai signs its signed-in owner a one-use link (/auth?t=…), traded
- *     here once for an HttpOnly session cookie. Only VIEWER_OWNER_USER_ID gets in.
+ *   - cmem.ai signs its signed-in owner a one-use link (/auth?t=…). The gate
+ *     shows a confirmation page, and only a same-origin POST from that page
+ *     trades the link for an HttpOnly session cookie, so a link opened from
+ *     someone else's message cannot sign the visitor into another account.
+ *     Only VIEWER_OWNER_USER_ID gets in.
  *   - Reads pass, except the routes that expose settings, logs, backups or
  *     setup on the machine. Writes pass only for the My Work actions that save
  *     reviews, rules, focus, suggestions, agent-finished and usage actions.
@@ -193,6 +196,21 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
       for (const [used, exp] of usedLinks) if (exp < nowSeconds()) usedLinks.delete(used);
       if (claims?.sub !== options.ownerUserId || usedLinks.has(link)) {
         return page(403, 'This link has expired', `<p>Open your viewer again from cmem.ai.</p><a href="${options.signInUrl}">Go to cmem.ai</a>`);
+      }
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        // Do not sign the visitor in from a GET: a link pasted by someone else
+        // must not put this browser into that person's viewer (login CSRF).
+        const action = `/auth?t=${escapeHtmlAttribute(encodeURIComponent(link))}`;
+        return page(200, 'Open your viewer',
+          `<p>Continue to open your claude-mem viewer on this computer.</p><form method="post" action="${action}"><button type="submit">Open my viewer</button></form>`,
+          { 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'", 'Referrer-Policy': 'no-referrer' });
+      }
+      if (request.method !== 'POST') return json(405, { error: 'Method not allowed.' });
+      // The confirmation must come from this page. A cross-site form cannot set
+      // this Origin, and a framed page cannot click its own button.
+      const site = request.headers.get('sec-fetch-site');
+      if (request.headers.get('origin') !== publicOrigin || (site !== null && site !== 'same-origin')) {
+        return json(403, { error: 'Open the viewer from the confirmation page.' });
       }
       usedLinks.set(link, claims.exp);
       const session = signToken(options.secret, { sub: claims.sub, aud: 'session', exp: nowSeconds() + SESSION_SECONDS });

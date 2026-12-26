@@ -96,9 +96,9 @@ export function createRouter(options: RouterOptions): (request: Request) => Resp
       return new Response(null, { status: 303, headers: { Location: options.signInUrl, 'Set-Cookie': cookie } });
     }
 
-    // Known, accepted risk for now: login CSRF. Someone can send a victim a valid
-    // /auth link for the sender's own account, and the victim's browser then opens
-    // the sender's viewer. Deferred, not mitigated here.
+    // A link is replayed like any other request; the account gate shows a
+    // confirmation page and sets the session cookie only on the visitor's own
+    // same-origin POST, so a link someone else sent cannot sign the visitor in.
     const isAuthLink = url.pathname === '/auth';
     const token = isAuthLink ? url.searchParams.get('t') ?? '' : readCookie(request, SESSION_COOKIE) ?? '';
     const userId = verifiedUser(token, isAuthLink ? 'link' : 'session');

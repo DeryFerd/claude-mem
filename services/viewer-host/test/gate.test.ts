@@ -113,9 +113,23 @@ describe('gate', () => {
     expect(seen.filter(request => request.path === '/api/work-view')).toHaveLength(0);
   });
 
-  it("trades the owner's link for a session cookie, and refuses anyone else's", async () => {
+  it('asks the visitor to confirm a link before it trades it for a session cookie', async () => {
     const link = signToken(SECRET, { sub: OWNER, aud: 'link', exp: now() + 120 });
-    const response = await gate()(new Request(`${PUBLIC_ORIGIN}/auth?t=${link}`));
+    const confirm = await gate()(new Request(`${PUBLIC_ORIGIN}/auth?t=${link}`));
+    expect(confirm.status).toBe(200);
+    expect(confirm.headers.get('Set-Cookie')).toBeNull();
+    expect(confirm.headers.get('X-Frame-Options')).toBe('DENY');
+    expect(confirm.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
+    expect(confirm.headers.get('Referrer-Policy')).toBe('no-referrer');
+    const html = await confirm.text();
+    expect(html).toContain('<form method="post"');
+    expect(html).toContain(`action="/auth?t=${link}"`);
+    expect(html).not.toContain('<script');
+
+    const response = await gate()(new Request(`${PUBLIC_ORIGIN}/auth?t=${link}`, {
+      method: 'POST',
+      headers: { Origin: PUBLIC_ORIGIN, 'Sec-Fetch-Site': 'same-origin' },
+    }));
     expect(response.status).toBe(303);
     expect(response.headers.get('Location')).toBe('/');
     const cookie = response.headers.get('Set-Cookie') ?? '';
@@ -132,11 +146,46 @@ describe('gate', () => {
     expect((await gate()(new Request(`${PUBLIC_ORIGIN}/auth?t=${session}`))).status).toBe(403);
   });
 
-  it('opens one session per link', async () => {
+  it('refuses a link confirmation POST from another site or with no Origin', async () => {
+    const link = signToken(SECRET, { sub: OWNER, aud: 'link', exp: now() + 120 });
+    for (const headers of [
+      {},
+      { Origin: 'https://evil.example' },
+      { Origin: 'null' },
+      { Origin: PUBLIC_ORIGIN, 'Sec-Fetch-Site': 'cross-site' },
+      { Origin: PUBLIC_ORIGIN, 'Sec-Fetch-Site': 'same-site' },
+    ]) {
+      const response = await gate()(new Request(`${PUBLIC_ORIGIN}/auth?t=${link}`, { method: 'POST', headers }));
+      expect(response.status).toBe(403);
+      expect(response.headers.get('Set-Cookie')).toBeNull();
+    }
+    // Refused attempts do not consume the link: the owner's own confirmation still works.
+    const ok = await gate()(new Request(`${PUBLIC_ORIGIN}/auth?t=${link}`, {
+      method: 'POST',
+      headers: { Origin: PUBLIC_ORIGIN, 'Sec-Fetch-Site': 'same-origin' },
+    }));
+    expect(ok.status).toBe(303);
+  });
+
+  it('accepts the confirmation with the page Origin when a browser sends no Sec-Fetch-Site header', async () => {
+    const link = signToken(SECRET, { sub: OWNER, aud: 'link', exp: now() + 120 });
+    const response = await gate()(new Request(`${PUBLIC_ORIGIN}/auth?t=${link}`, {
+      method: 'POST',
+      headers: { Origin: PUBLIC_ORIGIN },
+    }));
+    expect(response.status).toBe(303);
+    expect(response.headers.get('Set-Cookie')).toContain(`${SESSION_COOKIE}=`);
+  });
+
+  it('opens one session per link and consumes it only on confirmation', async () => {
     const g = gate();
     const link = signToken(SECRET, { sub: OWNER, aud: 'link', exp: now() + 120 });
-    expect((await g(new Request(`${PUBLIC_ORIGIN}/auth?t=${link}`))).status).toBe(303);
+    expect((await g(new Request(`${PUBLIC_ORIGIN}/auth?t=${link}`))).status).toBe(200);
+    expect((await g(new Request(`${PUBLIC_ORIGIN}/auth?t=${link}`))).status).toBe(200);
+    const confirm = { method: 'POST', headers: { Origin: PUBLIC_ORIGIN, 'Sec-Fetch-Site': 'same-origin' } };
+    expect((await g(new Request(`${PUBLIC_ORIGIN}/auth?t=${link}`, confirm))).status).toBe(303);
     expect((await g(new Request(`${PUBLIC_ORIGIN}/auth?t=${link}`))).status).toBe(403);
+    expect((await g(new Request(`${PUBLIC_ORIGIN}/auth?t=${link}`, confirm))).status).toBe(403);
   });
 
   it("refuses another user's session", async () => {
