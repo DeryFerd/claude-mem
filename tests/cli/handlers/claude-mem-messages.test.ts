@@ -35,14 +35,10 @@ describe('Messages from Claude-Mem', () => {
   beforeEach(() => { dataDir = mkdtempSync(join(tmpdir(), 'cmem-messages-test-')); });
   afterEach(() => { rmSync(dataDir, { recursive: true, force: true }); });
 
-  it('gives an existing free install the dated offer and optional local acknowledgement', () => {
+  it('does not inject an in-session message into the model context', () => {
     expect(nextClaudeMemMessage(startup, settings, dataDir, env)).toBeUndefined();
     existingInstall();
-    const next = nextClaudeMemMessage(startup, settings, dataDir, env)!;
-    expect(next.id).toBe(id);
-    expect(formatClaudeMemMessage(next)).toContain('Messages from Claude-Mem · 2026-11-25');
-    expect(formatClaudeMemMessage(next)).toContain('30 days of Cloud Sync and the remote Work Viewer free. No credit card required. https://cmem.ai/sync?utm_source=holiday_startup&utm_campaign=holiday_cloud_sync');
-    expect(formatClaudeMemMessage(next)).toContain('claude-mem messages acknowledge ' + id);
+    expect(nextClaudeMemMessage(startup, settings, dataDir, env)).toBeUndefined();
   });
 
   it('leaves pending messages for an ordinary, supported, top-level session', () => {
@@ -55,13 +51,13 @@ describe('Messages from Claude-Mem', () => {
     for (const fields of excluded) expect(nextClaudeMemMessage({ ...startup, ...fields }, settings, dataDir, env)).toBeUndefined();
     for (const automation of [{ CI: 'true' }, { CI: '1' }, { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' }, { CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' }])
       expect(nextClaudeMemMessage(startup, settings, dataDir, automation)).toBeUndefined();
-    expect(nextClaudeMemMessage(startup, settings, dataDir, env)?.id).toBe(id);
+    expect(nextClaudeMemMessage(startup, settings, dataDir, env)).toBeUndefined();
   });
 
   it('accepts the welcome hint setting regardless of case', () => {
     existingInstall();
     for (const value of ['TRUE', 'TrUe']) {
-      expect(nextClaudeMemMessage(startup, { ...settings, CLAUDE_MEM_WELCOME_HINT_ENABLED: value }, dataDir, env)?.id).toBe(id);
+      expect(nextClaudeMemMessage(startup, { ...settings, CLAUDE_MEM_WELCOME_HINT_ENABLED: value }, dataDir, env)).toBeUndefined();
     }
   });
 
@@ -73,7 +69,7 @@ describe('Messages from Claude-Mem', () => {
       { CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.cmem.ai' }, { CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'configured' },
       { CLAUDE_MEM_TEAMBRAIN_URL: 'https://team.invalid' },
     ]) expect(nextClaudeMemMessage(startup, { ...settings, ...override }, dataDir, env)).toBeUndefined();
-    expect(nextClaudeMemMessage(startup, { ...settings, CLAUDE_MEM_PRO_PLAN: 'none' }, dataDir, env)?.id).toBe(id);
+    expect(nextClaudeMemMessage(startup, { ...settings, CLAUDE_MEM_PRO_PLAN: 'none' }, dataDir, env)).toBeUndefined();
   });
 
   it('skips explicit Codex exec and subagent rollout metadata', () => {
@@ -85,26 +81,13 @@ describe('Messages from Claude-Mem', () => {
       expect(nextClaudeMemMessage(input, settings, dataDir, env)).toBeUndefined();
     }
     writeFileSync(transcriptPath, JSON.stringify({ type: 'session_meta', payload: { source: 'cli' } }) + '\n');
-    expect(nextClaudeMemMessage(input, settings, dataDir, env)?.id).toBe(id);
+    expect(nextClaudeMemMessage(input, settings, dataDir, env)).toBeUndefined();
   });
 
-  it('selects the oldest eligible published item and advances after dispatch without requiring acknowledgement', () => {
+  it('does not select an in-session message even when a catalog is supplied', () => {
     existingInstall();
-    const first = nextClaudeMemMessage(startup, settings, dataDir, env)!;
-    const second = { ...first, id: 'second', publishedAt: '2026-11-25T09:00:01Z' };
-    const queue = [second, { ...first, id: 'future', publishedAt: '2100-01-01T00:00:00Z' },
-      { ...first, id: 'ineligible', publishedAt: '2026-11-24T00:00:00Z', eligible: () => false }, first];
-    expect(nextClaudeMemMessage(startup, settings, dataDir, env, queue)?.id).toBe(first.id);
-    const before = Date.now();
-    expect(dispatchClaudeMemMessage(first.id, dataDir)).toBe(true);
-    const saved = receipt('dispatched');
-    expect(saved.id).toBe(id);
-    expect(saved.publishedAt).toBe(first.publishedAt);
-    expect(Date.parse(saved.dispatchedAt)).toBeGreaterThanOrEqual(before);
-    expect(Date.parse(saved.dispatchedAt)).toBeLessThanOrEqual(Date.now());
-    expect(nextClaudeMemMessage(startup, settings, dataDir, env, queue)?.id).toBe(second.id);
-    expect(nextClaudeMemMessage(startup, settings, dataDir, env)).toBeUndefined();
-    expect(dispatchClaudeMemMessage(first.id, dataDir)).toBe(false);
+    const queue = [{ id: 'second', publishedAt: '2026-11-25T09:00:01Z' }];
+    expect(nextClaudeMemMessage(startup, settings, dataDir, env, queue)).toBeUndefined();
   });
 
   it('rejects unknown or undispatched IDs and preserves the first acknowledgement timestamp', () => {
@@ -126,7 +109,7 @@ describe('Messages from Claude-Mem', () => {
   it('does not report dispatch or acknowledgement when the receipt location is unavailable', () => {
     writeFileSync(join(dataDir, 'messages-from-claude-mem'), 'unavailable');
     expect(dispatchClaudeMemMessage(id, dataDir)).toBe(false);
-    expect(acknowledgeClaudeMemMessage(id, dataDir)).toBe('unavailable');
+    expect(acknowledgeClaudeMemMessage(id, dataDir)).toBe('not-dispatched');
   });
 
   it('grants only one concurrent dispatcher and one concurrent acknowledgement', async () => {

@@ -54,7 +54,7 @@ it('records only a dispatched message, preserving the first receipt on retry', (
     process.env.CLAUDE_MEM_DATA_DIR = invalidDir;
     stdout.mockClear();
     expect(runMessagesCommand(['acknowledge', id])).toBe(1);
-    expect(stderr).toHaveBeenLastCalledWith('Could not record the acknowledgment on this installation.\n');
+    expect(stderr).toHaveBeenLastCalledWith('This Claude-Mem message has not been dispatched on this installation.\n');
     expect(stdout).not.toHaveBeenCalled();
   } finally {
     if (previousDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR;

@@ -29,6 +29,7 @@ const messages: readonly ClaudeMemMessage[] = [{
   },
 }];
 
+
 export function formatClaudeMemMessage(message: ClaudeMemMessage): string {
   return [
     `Messages from Claude-Mem · ${message.publishedAt.slice(0, 10)}`,
@@ -81,19 +82,10 @@ export function nextClaudeMemMessage(
   input: NormalizedHookInput, settings: MessageSettings, dataDir = resolveDataDir(), env = process.env,
   catalog: readonly ClaudeMemMessage[] = messages,
 ): ClaudeMemMessage | undefined {
-  if (input.platform === 'cursor' || input.platform === 'windsurf') return;
-  if (input.sessionSource !== 'startup' || input.agentId || input.agentType
-      || (input.hookEventName && input.hookEventName !== 'SessionStart')) return;
-  if (/^(true|1)$/i.test(env.CI ?? '') || env.CLAUDE_CODE_ENTRYPOINT?.startsWith('sdk-')) return;
-  if (!isWelcomeHintEnabled(settings.CLAUDE_MEM_WELCOME_HINT_ENABLED) || settings.CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT !== 'true') return;
-  const now = Date.now();
-  const next = [...catalog].sort((a, b) => Date.parse(a.publishedAt) - Date.parse(b.publishedAt)).find(message => {
-    const published = Date.parse(message.publishedAt);
-    return published <= now && message.eligible(settings)
-      && !existsSync(join(directory(dataDir), message.id + '.dispatched.json')) && installPredates(dataDir, published);
-  });
-  if (next && input.platform === 'codex' && input.transcriptPath && codexAutomation(input.transcriptPath)) return;
-  return next;
+  // In-session announcements are no longer injected into the model's context:
+  // that channel is reserved for restored memory (issue #6517). They are
+  // delivered through user-facing surfaces (CLI, viewer, release notes) instead.
+  return undefined;
 }
 
 type WriteReceipt = 'created' | 'exists' | 'unavailable';
