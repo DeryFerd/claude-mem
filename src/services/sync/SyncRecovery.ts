@@ -11,7 +11,7 @@ const TABLES: Record<ContentKind, string> = { observation: 'observations', summa
 export const RECOVERY_MAX_ITEMS = 1000;
 export const RECOVERY_MAX_ACTIVE_JOBS = 100;
 export interface RecoveryScope { project: string; from: string; to: string; kinds: ContentKind[]; maxItems?: number }
-export interface RecoveryItem { kind: ContentKind; originLocalId: string; entityId: string; revision: string; operationSha256: string; bytes: number }
+export interface RecoveryItem { kind: ContentKind; originLocalId: string; entityId: string; revision: string; operationSha256: string; bytes: number; jobId?: string }
 export interface RecoveryPreview { scope: Required<RecoveryScope>; deviceId: string; epoch: string | null; previewToken: string; count: number; estimatedBytes: number; items: RecoveryItem[]; ownership: 'native'; coverage: 'selected_history' }
 export interface RecoverySource { snapshotNative(kind: ContentKind, id: string): { revision: string; operation: CanonicalWireOp } | null; flags(): SyncQueueFlags }
 export type RecoveryJobState = 'paused' | 'running' | 'cancelled' | 'complete';
@@ -262,7 +262,7 @@ export class SyncRecovery {
           if (snapshot.revision !== row.selected_rev || snapshot.operation.operation_sha256 !== row.selected_sha256) {
             this.finishItem(row, 'superseded', 'native_revision_changed'); this.itemsSettledByLastPage++; continue;
           }
-          selections.push({ kind: row.kind, originLocalId: row.origin_local_id, entityId: row.entity_id, revision: row.selected_rev, operationSha256: row.selected_sha256, bytes: row.estimated_bytes });
+          selections.push({ jobId: row.job_id, kind: row.kind, originLocalId: row.origin_local_id, entityId: row.entity_id, revision: row.selected_rev, operationSha256: row.selected_sha256, bytes: row.estimated_bytes });
         }
         this.completeIfFinished(job.id);
         if (selections.length >= limit) break;
@@ -273,6 +273,15 @@ export class SyncRecovery {
 
   recordSnapshot(item: RecoveryItem, revision: string, hash: string): void {
     if (!this.available) return;
+    // A page selection names its job; another running job with the same entity
+    // must keep its item selected. Items without a job id (preview) match any
+    // running job of this device, as before.
+    if (item.jobId !== undefined) {
+      this.db.prepare(`UPDATE sync_recovery_items SET status = 'queued', queued_rev = ?, queued_sha256 = ?, queued_epoch = ?, updated_at_epoch = ?
+        WHERE job_id = ? AND entity_id = ? AND selected_rev = ? AND selected_sha256 = ? AND status = 'selected'`)
+        .run(revision, hash, this.epoch(), Date.now(), item.jobId, item.entityId, item.revision, item.operationSha256);
+      return;
+    }
     this.db.prepare(`UPDATE sync_recovery_items SET status = 'queued', queued_rev = ?, queued_sha256 = ?, queued_epoch = ?, updated_at_epoch = ?
       WHERE entity_id = ? AND selected_rev = ? AND selected_sha256 = ? AND status = 'selected'
       AND job_id IN (SELECT id FROM sync_recovery_jobs WHERE device_id = ? AND status = 'running')`)
@@ -280,16 +289,28 @@ export class SyncRecovery {
   }
 
   recordSelectionFailure(item: RecoveryItem): void {
-    this.db.prepare(`UPDATE sync_recovery_items SET status = 'failed', detail = 'canonical_quarantine', updated_at_epoch = ?
-      WHERE entity_id = ? AND selected_rev = ? AND selected_sha256 = ? AND status = 'selected'`)
-      .run(Date.now(), item.entityId, item.revision, item.operationSha256);
+    if (item.jobId !== undefined) {
+      this.db.prepare(`UPDATE sync_recovery_items SET status = 'failed', detail = 'canonical_quarantine', updated_at_epoch = ?
+        WHERE job_id = ? AND entity_id = ? AND selected_rev = ? AND selected_sha256 = ? AND status = 'selected'`)
+        .run(Date.now(), item.jobId, item.entityId, item.revision, item.operationSha256);
+    } else {
+      this.db.prepare(`UPDATE sync_recovery_items SET status = 'failed', detail = 'canonical_quarantine', updated_at_epoch = ?
+        WHERE entity_id = ? AND selected_rev = ? AND selected_sha256 = ? AND status = 'selected'`)
+        .run(Date.now(), item.entityId, item.revision, item.operationSha256);
+    }
     this.completeTerminalJobsForEntity(item.entityId);
   }
 
   recordSelectionChanged(item: RecoveryItem, missing: boolean): void {
-    this.db.prepare(`UPDATE sync_recovery_items SET status = ?, detail = ?, updated_at_epoch = ?
-      WHERE entity_id = ? AND selected_rev = ? AND selected_sha256 = ? AND status = 'selected'`)
-      .run(missing ? 'deleted' : 'superseded', missing ? 'native_missing' : 'native_revision_changed', Date.now(), item.entityId, item.revision, item.operationSha256);
+    if (item.jobId !== undefined) {
+      this.db.prepare(`UPDATE sync_recovery_items SET status = ?, detail = ?, updated_at_epoch = ?
+        WHERE job_id = ? AND entity_id = ? AND selected_rev = ? AND selected_sha256 = ? AND status = 'selected'`)
+        .run(missing ? 'deleted' : 'superseded', missing ? 'native_missing' : 'native_revision_changed', Date.now(), item.jobId, item.entityId, item.revision, item.operationSha256);
+    } else {
+      this.db.prepare(`UPDATE sync_recovery_items SET status = ?, detail = ?, updated_at_epoch = ?
+        WHERE entity_id = ? AND selected_rev = ? AND selected_sha256 = ? AND status = 'selected'`)
+        .run(missing ? 'deleted' : 'superseded', missing ? 'native_missing' : 'native_revision_changed', Date.now(), item.entityId, item.revision, item.operationSha256);
+    }
     this.completeTerminalJobsForEntity(item.entityId);
   }
 

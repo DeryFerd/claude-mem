@@ -319,4 +319,23 @@ describe('selected historical recovery', () => {
     for (let i = 0; i < 100; i++) insert.run(`fixture-${i}`, `token-${i}`, DEVICE, NOW + i, NOW);
     expect(() => resume(job.id)).toThrow('maximum 100 active jobs'); expect(state(job.id).status).toBe('paused');
   });
+  it('records a snapshot only on the job whose selection was uploaded', () => {
+    historical();
+    // Two running jobs (different scopes → different preview tokens) both select the same entity.
+    const scopeA = { ...SCOPE };
+    const scopeB = { ...SCOPE, from: '2025-01-01' };
+    const jobA = recovery.create({ scope: scopeA, previewToken: recovery.preview(scopeA).previewToken });
+    const jobB = recovery.create({ scope: scopeB, previewToken: recovery.preview(scopeB).previewToken });
+    resume(jobA.id); resume(jobB.id);
+    const selections = recovery.selectPage(10);
+    expect(selections.length).toBe(2);
+    expect(selections[0].originLocalId).toBe(selections[1].originLocalId);
+    // The first job's snapshot must not flip the second job's selected item to queued.
+    recovery.recordSnapshot(selections[0], selections[0].revision, selections[0].operationSha256);
+    const itemStatus = (jobId: string) => (state(jobId).items as Array<{ status: string }>).map(item => item.status);
+    expect(itemStatus(jobA.id)).toEqual(['queued']);
+    expect(itemStatus(jobB.id)).toEqual(['selected']);
+    recovery.recordSnapshot(selections[1], selections[1].revision, selections[1].operationSha256);
+    expect(itemStatus(jobB.id)).toEqual(['queued']);
+  });
 });
