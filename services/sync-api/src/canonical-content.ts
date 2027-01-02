@@ -118,6 +118,11 @@ export function assertCanonicalDecimal(value: unknown, positive = false): string
 	return value;
 }
 
+/** True for a canonical unsigned decimal string that fits uint64 (the bound assertCanonicalDecimal enforces). */
+export function isCanonicalUint64Decimal(value: string): boolean {
+	return CANONICAL_DECIMAL.test(value) && BigInt(value) <= UINT64_MAX;
+}
+
 export function compareCanonicalDecimals(left: string, right: string): -1 | 0 | 1 {
 	assertCanonicalDecimal(left);
 	assertCanonicalDecimal(right);

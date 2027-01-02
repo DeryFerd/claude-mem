@@ -174,3 +174,15 @@ describe("protocol v2 hub", () => {
 		expect(body.device_count).toBe(0);
 	});
 });
+
+describe("changes cursor validation", () => {
+	it("answers 400, not a retryable 500, for a since beyond uint64", async () => {
+		const { app } = await trackedApp();
+		const userId = uniqueUser();
+		const tooLarge = await fetch(`${app.url}/v1/sync/changes?since=18446744073709551616`, { headers: authHeaders(userId, "dev-a") });
+		expect(tooLarge.status).toBe(400);
+		expect((await tooLarge.json() as { error: string }).error).toContain("since");
+		const maxUint64 = await fetch(`${app.url}/v1/sync/changes?since=18446744073709551615`, { headers: authHeaders(userId, "dev-a") });
+		expect(maxUint64.status).toBe(200);
+	});
+});

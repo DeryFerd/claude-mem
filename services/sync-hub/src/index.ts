@@ -32,7 +32,7 @@
  *                                        deliberately untouched.
  */
 
-import { CONTENT_KIND_NAMES } from "./canonical-content";
+import { CONTENT_KIND_NAMES, isCanonicalUint64Decimal } from "./canonical-content";
 import { CONTROL_PLANE_PROBE_CRON, runControlPlaneProbe } from "./control-plane-probe";
 import type { PushOp } from "./do/SyncHub";
 import {
@@ -756,6 +756,12 @@ async function handleGetChanges(
 	const only = url.searchParams.get("only");
 	if (!CANONICAL_DECIMAL.test(sinceRaw)) {
 		return errorResponse(400, "since must be a canonical unsigned decimal string");
+	}
+	// The regex only checks the syntax. A since past uint64 would throw inside
+	// the Durable Object, mapHubError would turn that into a retryable 500, and
+	// the client would re-send the same cursor. Refuse it here as 400.
+	if (!isCanonicalUint64Decimal(sinceRaw)) {
+		return errorResponse(400, "since exceeds the uint64 range");
 	}
 	// Two capabilities, decided apart (docs/architecture/top-of-mind.md). Same as services/sync-api.
 	const topOfMind: TopOfMindPull | null = topOfMindPullFor(only, capabilities);

@@ -4,6 +4,7 @@
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import postgres from "postgres";
+import { isCanonicalUint64Decimal } from "./canonical-content";
 import {
 	authenticateRequest,
 	defaultAuthDependencies,
@@ -281,6 +282,12 @@ async function handleGetChanges(
 	const only = url.searchParams.get("only");
 	if (!CANONICAL_DECIMAL.test(sinceRaw)) {
 		return errorResponse(400, "since must be a canonical unsigned decimal string");
+	}
+	// The regex only checks the syntax. A since past uint64 would throw inside
+	// the store, mapHubError would turn that into a retryable 500, and the
+	// client would re-send the same cursor. Refuse it here as 400.
+	if (!isCanonicalUint64Decimal(sinceRaw)) {
+		return errorResponse(400, "since exceeds the uint64 range");
 	}
 	// Top-of-mind rows reach only clients that keep them out of their lists, and
 	// top-of-mind observations only clients that keep them out of search

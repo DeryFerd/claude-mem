@@ -1776,3 +1776,17 @@ describe("projection lease write budget", () => {
 		});
 	});
 });
+
+describe("changes cursor validation", () => {
+	const base = "https://sync-hub.test";
+
+	it("answers 400, not a retryable 500, for a since beyond uint64", async () => {
+		const userId = "cursor-overflow-user";
+		const headers = { Authorization: `Bearer valid-for:${userId}`, "X-User-Id": userId, "X-Device-Id": "dev-a" };
+		const tooLarge = await SELF.fetch(`${base}/v1/sync/changes?since=18446744073709551616`, { headers });
+		expect(tooLarge.status).toBe(400);
+		expect((await tooLarge.json() as { error: string }).error).toContain("since");
+		const maxUint64 = await SELF.fetch(`${base}/v1/sync/changes?since=18446744073709551615`, { headers });
+		expect(maxUint64.status).toBe(200);
+	});
+});
