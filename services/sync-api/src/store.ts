@@ -659,6 +659,7 @@ export class HubStore {
 	}
 
 	async repairContent(userId: string, deviceId: string, request: RepairRequest, deviceName: string | null = null, signal?: AbortSignal): Promise<PushOutcome> {
+		let requestDigest: string;
 		try {
 			if (!request || !/^[a-zA-Z0-9_-]{20,80}$/.test(request.repair_id) || typeof request.expected_epoch !== "string") throw invalid("invalid repair request");
 			assertCanonicalDecimal(request.expected_epoch, true);
@@ -671,14 +672,20 @@ export class HubStore {
 				if (!/^[A-Za-z0-9_-]{43}$/.test(h.operation_sha256)) throw invalid("invalid expected repair head");
 				if (compareCanonicalDecimals(parsed.body.entity_rev, h.entity_rev) <= 0) throw invalid(REPAIR_PRECONDITION_ERROR);
 			}
-			const requestDigest = createHash("sha256").update(JSON.stringify([request.expected_epoch, request.expected_head, request.op])).digest("base64url");
-			return this.pushOps(userId, deviceId, [request.op], deviceName, signal, { ...request, requestDigest });
+			requestDigest = createHash("sha256").update(JSON.stringify([request.expected_epoch, request.expected_head, request.op])).digest("base64url");
 		} catch (error) {
 			if (error instanceof Error && error.message.startsWith(INVALID_OPS_PREFIX)) return { refused: true, error: error.message };
 			// A malformed canonical wrapper is a client refusal, never an error
 			// log containing supplied content or a retryable server failure.
-			return { refused: true, error: `${INVALID_OPS_PREFIX} invalid repair request` };
+			if (error instanceof Error && error.message.startsWith("canonical content:")) return { refused: true, error: `${INVALID_OPS_PREFIX} invalid repair request` };
+			// Anything else (e.g. crypto/subtle failing) is not the client's fault.
+			throw error;
 		}
+		// pushOps owns its refusals (invalid_ops, device limit) and throws transient
+		// store failures (busy queue, lock timeout, closed connection). Let those
+		// propagate to handleOriginRepair so mapHubError answers a retryable 503
+		// (or 499) instead of a permanent 409 "invalid repair request".
+		return this.pushOps(userId, deviceId, [request.op], deviceName, signal, { ...request, requestDigest });
 	}
 
 	/**
