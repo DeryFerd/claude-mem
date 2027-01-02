@@ -25,6 +25,8 @@ import { CLAUDE_CONFIG_DIR, OBSERVER_SESSIONS_PROJECT, USER_SETTINGS_PATH } from
 export interface RepoIndexRoutesOptions {
   homeDir?: string;
   dbManager?: DatabaseManager;
+  /** CLAUDE_MEM_PUBLIC_URL: the viewer's published origin, trusted like the local viewer. */
+  publicViewerUrl?: string;
 }
 
 export interface RecentRepoCandidate {
@@ -214,7 +216,7 @@ export class RepoIndexRoutes extends BaseRouteHandler {
 
   private handleGetState = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     res.set('Cache-Control', 'no-store');
-    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, ''))) {
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.options.publicViewerUrl ?? ''))) {
       res.status(403).json({ error: "Repository index state is only available to the worker's own viewer" });
       return;
     }
@@ -228,7 +230,7 @@ export class RepoIndexRoutes extends BaseRouteHandler {
 
   private handleGetRecentRepos = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     res.set('Cache-Control', 'no-store');
-    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, ''))) {
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.options.publicViewerUrl ?? ''))) {
       res.status(403).json({ error: "Recent repositories are only available to the worker's own viewer" });
       return;
     }
@@ -365,7 +367,7 @@ export class RepoIndexRoutes extends BaseRouteHandler {
 
   private handleGetCandidates = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     res.set('Cache-Control', 'no-store');
-    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, ''))) {
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.options.publicViewerUrl ?? ''))) {
       res.status(403).json({ error: "Repository decision candidates are only available to the worker's own viewer" });
       return;
     }

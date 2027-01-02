@@ -25,7 +25,7 @@ import {
 } from '../../../src/ui/viewer/components/RepoIndexPage.js';
 
 async function withApp(
-  options: { homeDir: string; dbManager?: DatabaseManager },
+  options: { homeDir: string; dbManager?: DatabaseManager; publicViewerUrl?: string },
   run: (baseUrl: string) => Promise<void>,
 ): Promise<void> {
   const app = express();
@@ -40,6 +40,25 @@ async function withApp(
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 }
+
+it('accepts reads from the published viewer origin passed as publicViewerUrl', async () => {
+  const homeDir = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-ri-public-url-')));
+  const publicViewerUrl = 'https://viewer.example.test/viewer.html';
+  const publicOrigin = new URL(publicViewerUrl).origin;
+  try {
+    await withApp({ homeDir, publicViewerUrl }, async base => {
+      for (const path of ['/api/repo-index/state', '/api/repo-index/recent-repos', '/api/repo-index/candidates']) {
+        const allowed = await fetch(`${base}${path}`, { headers: { Origin: publicOrigin } });
+        expect(allowed.status, `${path} public origin`).not.toBe(403);
+        // Another origin is still refused.
+        const foreign = await fetch(`${base}${path}`, { headers: { Origin: 'https://other.example.test' } });
+        expect(foreign.status, `${path} foreign origin`).toBe(403);
+      }
+    });
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
 
 it('ranks recent repositories by session instant before limiting working directories', async () => {
   const homeDir = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-recent-repos-')));

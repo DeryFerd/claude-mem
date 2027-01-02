@@ -1723,7 +1723,7 @@ export class WorkerService implements WorkerRef {
       this.server.registerRoutes(new BackupRoutes(this.dbManager, {}, this.publicViewerUrl));
       logger.info('WORKER', 'BackupRoutes registered');
 
-      this.server.registerRoutes(new RepoIndexRoutes({ dbManager: this.dbManager }));
+      this.server.registerRoutes(new RepoIndexRoutes({ dbManager: this.dbManager, publicViewerUrl: this.publicViewerUrl }));
       logger.info('WORKER', 'RepoIndexRoutes registered');
 
       // Install the terminal 404 and error handlers after the last route.
