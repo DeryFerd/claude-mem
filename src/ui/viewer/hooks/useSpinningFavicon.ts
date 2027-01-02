@@ -61,7 +61,10 @@ export function useSpinningFavicon(isProcessing: boolean) {
       animationRef.current = requestAnimationFrame(animate);
     };
 
-    if (isProcessing) {
+    const prefersReducedMotion =
+      typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (isProcessing && !prefersReducedMotion) {
       rotationRef.current = 0;
       animate();
     } else {
