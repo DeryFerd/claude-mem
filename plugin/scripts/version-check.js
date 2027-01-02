@@ -32,19 +32,7 @@ const ZOD_REQUIRED_SUBPATHS = Object.freeze(['zod/v3', 'zod/v4', 'zod/v4-mini'])
 const MISSING_DEPS_LOG_LIMIT = 5;
 
 function findBun() {
-  const pathCheck = IS_WINDOWS
-    ? spawnSync('where', ['bun'], { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
-    : spawnSync('which', ['bun'], { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] });
-
-  if (pathCheck.status === 0 && pathCheck.stdout.trim()) {
-    if (IS_WINDOWS) {
-      const bunCmdPath = pathCheck.stdout.split('\n').find((line) => line.trim().endsWith('bun.cmd'));
-      if (bunCmdPath) return bunCmdPath.trim();
-    }
-    return 'bun';
-  }
-
-  const bunPaths = IS_WINDOWS
+  const knownBunPaths = IS_WINDOWS
     ? [join(homedir(), '.bun', 'bin', 'bun.exe')]
     : [
         join(homedir(), '.bun', 'bin', 'bun'),
@@ -53,8 +41,65 @@ function findBun() {
         '/home/linuxbrew/.linuxbrew/bin/bun',
       ];
 
-  for (const bunPath of bunPaths) {
+  if (!IS_WINDOWS) {
+    const pathCheck = spawnSync('which', ['bun'], { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] });
+    if (pathCheck.status === 0 && pathCheck.stdout.trim()) return 'bun';
+    for (const bunPath of knownBunPaths) {
+      if (existsSync(bunPath)) return bunPath;
+    }
+    return null;
+  }
+
+  // Windows: an explicit or well-known Bun wins over PATH, so the usual ~/.bun
+  // install never pays a synchronous `where bun`, which can stall for seconds
+  // over a long PATH and blow the hook timeout (#4934). This matches
+  // bun-runner.js and the compiled launcher (src/launcher/bun-runtime.ts).
+  for (const bunPath of knownBunPaths) {
     if (existsSync(bunPath)) return bunPath;
+  }
+
+  // `where` must be the System32 binary — a bare spawn can run a planted
+  // where.exe from the current directory — and where.exe's own results include
+  // that directory, which hooks run inside as the user's project: a planted
+  // bun.exe / bun.cmd there must never win. Same rule as bun-runner.js.
+  const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT || process.env.windir || process.env.WINDIR || 'C:\\Windows';
+  const whereExe = join(systemRoot, 'System32', 'where.exe');
+  const normalizeForCwdCompare = (p) => p.replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
+  const cwdNorm = normalizeForCwdCompare(process.cwd());
+  const notInCwd = (line) => normalizeForCwdCompare(dirname(line)) !== cwdNorm;
+
+  const pathCheck = spawnSync(whereExe, ['bun'], { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  if (pathCheck.status === 0 && pathCheck.stdout.trim()) {
+    // where.exe writes the console's active code page (e.g. cp949 on ko-KR)
+    // while `encoding: 'utf-8'` decodes the bytes as UTF-8, so a non-ASCII
+    // profile folder name arrives as U+FFFD and the reported path does not
+    // exist (#4694, #3865). Keep only lines that resolve on disk; a stale or
+    // garbled hit is no better than no hit.
+    const bunPaths = pathCheck.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+      .filter(notInCwd)
+      .filter((line) => existsSync(line));
+    const firstBunPath = bunPaths.find((line) => {
+      const lower = line.toLowerCase();
+      return lower.endsWith('bun.exe') || lower.endsWith('bun.cmd');
+    });
+    if (firstBunPath) {
+      const firstDir = dirname(firstBunPath).toLowerCase();
+      const sameDir = bunPaths.filter((line) => dirname(line).toLowerCase() === firstDir);
+      // Prefer the native executable when the shim and the real binary share a
+      // directory: cmd.exe parses a .cmd shim's arguments itself.
+      const bunExePath = sameDir.find((line) => line.toLowerCase().endsWith('bun.exe'));
+      if (bunExePath) return bunExePath;
+      const bunCmdPath = sameDir.find((line) => line.toLowerCase().endsWith('bun.cmd'));
+      if (bunCmdPath) return bunCmdPath;
+      return firstBunPath;
+    }
+    // Return the resolved absolute path instead of the bare name: resolving a
+    // bare `bun` later relies on the child's PATH, which cmd.exe drops entirely
+    // when it exceeds ~8191 chars (issue #3196).
+    const firstWherePath = bunPaths.find(Boolean);
+    if (firstWherePath) return firstWherePath;
+    // Every where hit was garbled, stale or inside the project directory
+    // (#4694): report no Bun rather than a path that cannot be used.
   }
 
   return null;

@@ -1,11 +1,62 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { mkdirSync, writeFileSync, rmSync, readFileSync } from 'fs';
 import { spawnSync } from 'child_process';
-import { join } from 'path';
+import { dirname, join, win32 } from 'path';
 import { tmpdir } from 'os';
 
 const VERSION_CHECK_SCRIPT = join(import.meta.dir, '..', 'plugin', 'scripts', 'version-check.js');
 const versionCheckSource = readFileSync(VERSION_CHECK_SCRIPT, 'utf-8');
+
+const findBunSource = versionCheckSource.slice(
+  versionCheckSource.indexOf('function findBun() {'),
+  versionCheckSource.indexOf('\n// realpathSync throws on a path that does not exist')
+);
+type FindBun = () => string | null;
+const createFindBun = new Function(
+  'deps',
+  `const {
+    IS_WINDOWS, dirname, existsSync, homedir, join, spawnSync,
+    process = globalThis.process,
+  } = deps;\n${findBunSource}\nreturn findBun;`
+) as (deps: {
+  IS_WINDOWS: boolean;
+  dirname: typeof win32.dirname;
+  existsSync: (path: string) => boolean;
+  homedir: () => string;
+  join: typeof join;
+  spawnSync: typeof spawnSync;
+  process?: { env: NodeJS.ProcessEnv; cwd: () => string };
+}) => FindBun;
+
+interface WhereResult {
+  status: number | null;
+  stdout: string;
+}
+
+function runFindBun(
+  whereResult: WhereResult,
+  {
+    isWindows = true,
+    existingPaths = [] as string[],
+    env = { SystemRoot: 'C:\\Windows' } as NodeJS.ProcessEnv,
+    cwd = 'C:\\Users\\fixture\\project',
+  } = {}
+) {
+  const calls: unknown[][] = [];
+  const result = createFindBun({
+    IS_WINDOWS: isWindows,
+    dirname: isWindows ? win32.dirname : dirname,
+    existsSync: p => existingPaths.includes(p),
+    homedir: () => (isWindows ? 'C:\\Users\\fixture' : '/home/fixture'),
+    join: isWindows ? win32.join : join,
+    process: { env, cwd: () => cwd },
+    spawnSync: ((...args: unknown[]) => {
+      calls.push(args);
+      return whereResult;
+    }) as typeof spawnSync,
+  })();
+  return { result, calls };
+}
 
 function runVersionCheck(root: string) {
   const env = { ...process.env, CLAUDE_PLUGIN_ROOT: root };
@@ -70,10 +121,89 @@ describe('plugin/scripts/version-check.js install marker compatibility', () => {
 });
 
 describe('plugin/scripts/version-check.js Windows bun lookup', () => {
-  it('uses where as argv with windowsHide and no shell', () => {
-    const windowsCallMatch = versionCheckSource.match(/spawnSync\('where',\s*\['bun'\],\s*\{([^}]+)\}/);
-    expect(windowsCallMatch).not.toBeNull();
-    expect(windowsCallMatch![1]).toContain('windowsHide: true');
-    expect(windowsCallMatch![1]).not.toContain('shell');
+  it('uses the System32 where.exe as argv with windowsHide and no shell', () => {
+    const { calls } = runFindBun({ status: 0, stdout: 'C:\\tools\\bun.exe\r\n' }, {
+      existingPaths: ['C:\\tools\\bun.exe'],
+    });
+
+    expect(calls.length).toBe(1);
+    const [exe, args, options] = calls[0] as [string, string[], Record<string, unknown>];
+    expect(exe).toBe('C:\\Windows\\System32\\where.exe');
+    expect(args).toEqual(['bun']);
+    expect(options.windowsHide).toBe(true);
+    expect(options).not.toHaveProperty('shell');
+  });
+
+  it('ignores a bun.exe planted in the current directory and takes the PATH hit', () => {
+    const { result } = runFindBun({
+      status: 0,
+      stdout: 'C:\\Users\\fixture\\project\\bun.exe\r\nC:\\tools\\bun.exe\r\n',
+    }, {
+      existingPaths: ['C:\\Users\\fixture\\project\\bun.exe', 'C:\\tools\\bun.exe'],
+    });
+
+    expect(result).toBe('C:\\tools\\bun.exe');
+  });
+
+  it('ignores a bun.cmd planted in the current directory', () => {
+    const { result } = runFindBun({
+      status: 0,
+      stdout: 'C:\\Users\\fixture\\project\\bun.cmd\r\n',
+    }, {
+      existingPaths: ['C:\\Users\\fixture\\project\\bun.cmd'],
+    });
+
+    // No PATH hit outside cwd; falls back to the known install path lookup (none exist here).
+    expect(result).toBeNull();
+  });
+
+  it('returns the absolute PATH hit instead of the bare name (cmd.exe drops a long PATH)', () => {
+    const { result } = runFindBun({
+      status: 0,
+      stdout: 'C:\\tools\\bun.cmd\r\n',
+    }, {
+      existingPaths: ['C:\\tools\\bun.cmd'],
+    });
+
+    expect(result).toBe('C:\\tools\\bun.cmd');
+  });
+
+  it('prefers bun.exe over bun.cmd in the same directory', () => {
+    const { result } = runFindBun({
+      status: 0,
+      stdout: 'C:\\tools\\bun.cmd\r\nC:\\tools\\bun.exe\r\n',
+    }, {
+      existingPaths: ['C:\\tools\\bun.cmd', 'C:\\tools\\bun.exe'],
+    });
+
+    expect(result).toBe('C:\\tools\\bun.exe');
+  });
+
+  it('falls back to the known ~/.bun install when every PATH hit is in the current directory', () => {
+    const { result } = runFindBun({
+      status: 0,
+      stdout: 'C:\\Users\\fixture\\project\\bun.exe\r\n',
+    }, {
+      existingPaths: ['C:\\Users\\fixture\\project\\bun.exe', 'C:\\Users\\fixture\\.bun\\bin\\bun.exe'],
+    });
+
+    expect(result).toBe('C:\\Users\\fixture\\.bun\\bin\\bun.exe');
+  });
+
+  it('treats a non-existent where hit as unusable', () => {
+    const { result } = runFindBun({ status: 0, stdout: 'C:\\ghost\\bun.exe\r\n' }, {
+      existingPaths: [],
+    });
+
+    expect(result).toBeNull();
+  });
+
+  it('uses which as argv without a shell on POSIX', () => {
+    const { calls, result } = runFindBun({ status: 0, stdout: '/usr/local/bin/bun\n' }, {
+      isWindows: false,
+    });
+
+    expect(result).toBe('bun');
+    expect(calls).toEqual([['which', ['bun'], { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }]]);
   });
 });
