@@ -184,8 +184,11 @@ const TYPE_CLASS: Record<string, string> = {
 
 function typeBadge(rawType: string): string {
   const key = (rawType || '').toLowerCase();
-  const cls = TYPE_CLASS[key] || 'tag-gray';
-  const label = strings().typeLabels[key] || rawType || strings().typeLabels.discovery;
+  const typeClass = Object.prototype.hasOwnProperty.call(TYPE_CLASS, key) ? TYPE_CLASS[key] : undefined;
+  const typeLabels = strings().typeLabels;
+  const typeLabel = Object.prototype.hasOwnProperty.call(typeLabels, key) ? typeLabels[key] : undefined;
+  const cls = typeClass || 'tag-gray';
+  const label = typeLabel || rawType || strings().typeLabels.discovery;
   return `<span class="tag ${cls}">${escapeHtml(label)}</span>`;
 }
 

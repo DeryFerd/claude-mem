@@ -89,5 +89,13 @@ export function subscribeLocale(listener: () => void): () => void {
 
 /** The exact English source text is also the catalog key and English default. */
 export function t(english: string): string {
-  return catalogs[getLocale()]?.[english] ?? english;
+  const catalog = catalogs[getLocale()];
+  // Own properties only: an observation type from the model (kept verbatim by
+  // the parser) can be an Object.prototype member name such as `__proto__` or
+  // `constructor`, and a plain catalog lookup would return a function or an
+  // object for it instead of the raw type.
+  if (catalog !== undefined && Object.prototype.hasOwnProperty.call(catalog, english)) {
+    return catalog[english];
+  }
+  return english;
 }
